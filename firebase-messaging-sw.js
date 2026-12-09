@@ -3,7 +3,7 @@
  * - menerima push dari Firebase Cloud Messaging dan menampilkan notifikasi
  * - tombol "Sudah" / "Tunda 30 mnt" langsung dicatat ke Apps Script
  */
-const VERSION = 'kalora-v1.2.0';
+const VERSION = 'kalora-v1.2.1';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './css/app.css',

@@ -7,7 +7,7 @@
 // =============================================================
 export const CONFIG = {
   APP_NAME: 'Kalora',
-  VERSION: '1.2.0',
+  VERSION: '1.2.2',
 
   // Firebase Console → Project settings → General → Your apps → SDK setup and configuration → Config
   FIREBASE: {

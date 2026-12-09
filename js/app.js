@@ -177,8 +177,9 @@ function pruneCache() {
 /* ---------------- UI helper ---------------- */
 function toast(msg, kind = 'ok') {
   // error bukan-Error (mis. Event dari <img>.onerror) tidak punya .message → jangan tampil kosong
-  if (msg && typeof msg !== 'string') msg = msg.message || '';
-  if (!String(msg || '').trim()) msg = kind === 'err' ? 'Terjadi kesalahan. Coba lagi.' : 'Selesai';
+  let type = '';
+  if (msg && typeof msg !== 'string') { type = msg.name || msg.type || msg.constructor?.name || ''; msg = msg.message || ''; }
+  if (!String(msg || '').trim()) msg = kind === 'err' ? `Terjadi kesalahan${type ? ' (' + type + ')' : ''}. Coba lagi.` : 'Selesai';
   const host = $('#toast-host');
   const el = document.createElement('div');
   el.className = `toast ${kind}`;

@@ -3,7 +3,7 @@
  * - menerima push dari Firebase Cloud Messaging dan menampilkan notifikasi
  * - tombol "Sudah" / "Tunda 30 mnt" langsung dicatat ke Apps Script
  */
-const VERSION = 'kalora-v1.2.1';
+const VERSION = 'kalora-v1.2.2';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './css/app.css',
@@ -14,7 +14,11 @@ const CONF_CACHE = 'kalora-conf';
 const CONF_URL = './__conf.json';
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // cache: 'reload' → ambil langsung dari GitHub, BUKAN dari cache HTTP browser
+  // (GitHub Pages menyimpan file 10 menit; tanpa ini versi baru bisa berisi JS lama)
+  event.waitUntil(caches.open(VERSION)
+    .then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -29,7 +33,8 @@ self.addEventListener('activate', (event) => {
 // - halaman (HTML): coba internet maks 3 detik, kalau lambat/offline pakai cache
 // - file lain (JS, CSS, ikon): langsung dari cache, lalu diperbarui diam-diam
 async function fromNetwork(req) {
-  const res = await fetch(req);
+  // no-cache → selalu cek ke server (ETag), jadi update JS/CSS tidak tertahan cache HTTP
+  const res = await fetch(req.mode === 'navigate' ? req : new Request(req, { cache: 'no-cache' }));
   if (res.ok) (await caches.open(VERSION)).put(req, res.clone());
   return res;
 }

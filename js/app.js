@@ -176,6 +176,9 @@ function pruneCache() {
 
 /* ---------------- UI helper ---------------- */
 function toast(msg, kind = 'ok') {
+  // error bukan-Error (mis. Event dari <img>.onerror) tidak punya .message → jangan tampil kosong
+  if (msg && typeof msg !== 'string') msg = msg.message || '';
+  if (!String(msg || '').trim()) msg = kind === 'err' ? 'Terjadi kesalahan. Coba lagi.' : 'Selesai';
   const host = $('#toast-host');
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
@@ -524,22 +527,43 @@ function cycleText(lines) {
   return () => clearInterval(t);
 }
 
-async function compressImage(file, max, q) {
-  let src;
-  try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch {
-    src = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(file); });
-  }
-  const w0 = src.width, h0 = src.height;
+// Foto asli cukup di-decode SEKALI: hasil 1280px untuk AI + thumbnail kecil dari canvas yang sama.
+// (Dulu file di-decode 2×; di HP foto 12 MP bisa kehabisan memori → error kosong "!".)
+function drawScaled(src, w0, h0, max, q) {
   const s = Math.min(1, max / Math.max(w0, h0));
   const c = document.createElement('canvas');
-  c.width = Math.round(w0 * s);
-  c.height = Math.round(h0 * s);
+  c.width = Math.max(1, Math.round(w0 * s));
+  c.height = Math.max(1, Math.round(h0 * s));
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(src, 0, 0, c.width, c.height);
   const dataUrl = c.toDataURL('image/jpeg', q);
-  return { dataUrl, base64: dataUrl.split(',')[1] };
+  return { canvas: c, dataUrl };
+}
+
+async function compressImage(file, max, q, thumbMax = 220) {
+  let src, objUrl = '';
+  try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch {
+    objUrl = URL.createObjectURL(file);
+    src = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('Gambar tidak bisa dibaca. Coba foto ulang atau pilih format JPG/PNG.'));
+      im.src = objUrl;
+    });
+  }
+  try {
+    const main = drawScaled(src, src.width, src.height, max, q);
+    const base64 = main.dataUrl.split(',')[1];
+    if (!base64) throw new Error('Foto terlalu besar untuk diproses di perangkat ini. Coba foto ulang.');
+    const thumb = drawScaled(main.canvas, main.canvas.width, main.canvas.height, thumbMax, 0.7).dataUrl;
+    main.canvas.width = main.canvas.height = 0; // lepaskan memori canvas
+    return { dataUrl: main.dataUrl, base64, thumb };
+  } finally {
+    if (src && typeof src.close === 'function') src.close();
+    if (objUrl) URL.revokeObjectURL(objUrl);
+  }
 }
 
 function draftDate() {
@@ -562,21 +586,22 @@ async function handleImage(file) {
   if (!body) return;
   S.busy = true;
   let img;
-  try { img = await compressImage(file, 1280, 0.82); } catch { S.busy = false; toast('Gambar tidak bisa dibaca.', 'err'); return; }
+  try { img = await compressImage(file, 1280, 0.82); } catch (e) { S.busy = false; toast(e?.message || 'Gambar tidak bisa dibaca.', 'err'); return; }
   body.innerHTML = scanHTML(img.dataUrl);
   const stop = cycleText(['Mengenali jenis foto', 'Membaca nilai gizi', 'Menghitung kalori']);
   try {
-    const r = await call('analyzeImage', { image: img.base64, mime: 'image/jpeg' });
+    // backend bisa mencoba 2 model Gemini → beri waktu lebih dari 45 dtk default
+    const r = await call('analyzeImage', { image: img.base64, mime: 'image/jpeg' }, { timeout: 90000 });
     if (r.kind === 'bukan_makanan' || !r.items.length) {
       toast('Tidak terlihat makanan atau tabel nutrisi. Coba foto ulang.', 'err');
       if ($('#add-body')) $('#add-body').innerHTML = fotoPane();
       return;
     }
-    const thumb = (await compressImage(file, 220, 0.7)).dataUrl;
-    S.draft = newDraft(r.kind === 'tabel_nutrisi' ? 'tabel' : 'foto', r, thumb);
+    S.draft = newDraft(r.kind === 'tabel_nutrisi' ? 'tabel' : 'foto', r, img.thumb);
     go('#/periksa');
   } catch (e) {
-    toast(e.message, 'err');
+    console.error('[Kalora] analyzeImage', e);
+    toast(e, 'err');
     if ($('#add-body')) $('#add-body').innerHTML = fotoPane();
   } finally { stop(); S.busy = false; }
 }

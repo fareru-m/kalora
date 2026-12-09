@@ -580,6 +580,28 @@ function newDraft(source, r, image) {
   return { mode: 'new', source, kind: r.kind, note: r.note || '', image, items: r.items.map(normItem), date, time: date === today() ? nowHM() : '12:00' };
 }
 
+// Gangguan sementara (Gemini sibuk, jaringan putus, timeout) → coba sekali lagi otomatis.
+const TRANSIENT = /sibuk|terlalu lama|tidak bisa dibaca \(|Tidak bisa terhubung|Server membalas 5|Balasan server tidak valid/i;
+async function callRetry(action, payload, onRetry) {
+  try {
+    return await call(action, payload, { timeout: 60000 });
+  } catch (e) {
+    if (!TRANSIENT.test(e?.message || '')) throw e;
+    console.warn('[Kalora] ' + action + ' gagal sementara, coba lagi:', e.message);
+    onRetry?.();
+    await new Promise((r) => setTimeout(r, 1500));
+    return call(action, payload, { timeout: 60000 });
+  }
+}
+
+// Panaskan Apps Script saat layar Tambah dibuka → panggilan AI pertama tidak kena "cold start".
+let lastWarm = 0;
+function warmServer() {
+  if (conn.demo || !conn.ready || Date.now() - lastWarm < 4 * 60000) return;
+  lastWarm = Date.now();
+  call('ping', {}, { timeout: 20000 }).catch(() => { lastWarm = 0; });
+}
+
 async function handleImage(file) {
   if (!file || !/^image\//.test(file.type)) { toast('File harus berupa gambar.', 'err'); return; }
   if (S.busy) return;
@@ -589,10 +611,12 @@ async function handleImage(file) {
   let img;
   try { img = await compressImage(file, 1280, 0.82); } catch (e) { S.busy = false; toast(e?.message || 'Gambar tidak bisa dibaca.', 'err'); return; }
   body.innerHTML = scanHTML(img.dataUrl);
-  const stop = cycleText(['Mengenali jenis foto', 'Membaca nilai gizi', 'Menghitung kalori']);
+  let stop = cycleText(['Mengenali jenis foto', 'Membaca nilai gizi', 'Menghitung kalori']);
   try {
-    // backend bisa mencoba 2 model Gemini → beri waktu lebih dari 45 dtk default
-    const r = await call('analyzeImage', { image: img.base64, mime: 'image/jpeg' }, { timeout: 90000 });
+    const r = await callRetry('analyzeImage', { image: img.base64, mime: 'image/jpeg' }, () => {
+      stop(); const el = $('#scan-text'); if (el) el.textContent = 'Server sibuk, mencoba lagi…';
+      stop = cycleText(['Server sibuk, mencoba lagi…', 'Sebentar lagi', 'Menghitung kalori']);
+    });
     if (r.kind === 'bukan_makanan' || !r.items.length) {
       toast('Tidak terlihat makanan atau tabel nutrisi. Coba foto ulang.', 'err');
       if ($('#add-body')) $('#add-body').innerHTML = fotoPane();
@@ -615,15 +639,18 @@ async function analyzeText() {
   S.busy = true;
   const body = $('#add-body');
   body.innerHTML = scanHTML('', 'teks');
-  const stop = cycleText(['Memisahkan tiap makanan', 'Memperkirakan porsi', 'Menghitung kalori']);
+  let stop = cycleText(['Memisahkan tiap makanan', 'Memperkirakan porsi', 'Menghitung kalori']);
   try {
-    const r = await call('analyzeText', { text });
+    const r = await callRetry('analyzeText', { text }, () => {
+      stop(); const el = $('#scan-text'); if (el) el.textContent = 'Server sibuk, mencoba lagi…';
+      stop = cycleText(['Server sibuk, mencoba lagi…', 'Sebentar lagi', 'Menghitung kalori']);
+    });
     if (!r.items.length) throw new Error('Tidak ada makanan yang dikenali. Coba tulis lebih jelas.');
     S.draft = newDraft('manual', r, '');
     S.manualText = '';
     go('#/periksa');
   } catch (e) {
-    toast(e.message, 'err');
+    toast(e, 'err');
     if ($('#add-body')) $('#add-body').innerHTML = manualPane();
   } finally { stop(); S.busy = false; }
 }
@@ -1196,6 +1223,7 @@ async function viewPengaturan() {
  *  HOOK SETELAH MOUNT
  * ============================================================= */
 const AFTER = {
+  tambah() { warmServer(); },
   riwayat() { const h = $('#heat'); if (h) h.scrollLeft = h.scrollWidth; },
 };
 
